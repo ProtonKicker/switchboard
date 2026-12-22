@@ -591,7 +591,7 @@ def test_dashboard_missing_log_renders_zeros_over_http(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.delenv("SWITCHBOARD_LOG_FILE", raising=False)
-    monkeypatch.setattr("switchboard.dashboard.DEFAULT_LOG_PATH", tmp_path / "nope.jsonl")
+    monkeypatch.setattr("switchboard.dashboard_data.DEFAULT_LOG_PATH", tmp_path / "nope.jsonl")
     server, url = _start(_make_config())
     try:
         status, _, body = _get(f"{url}/dashboard/stats", auth=TOKEN)
@@ -652,8 +652,8 @@ def test_dashboard_accepts_admin_token_in_keys_mode(
         status, _, body = _get(f"{url}/dashboard/stats?token={TOKEN}")
         assert status == 200
         data = json.loads(body)
-        # Fixture lines + this very request are both inside the 1h window.
-        assert data["requests_last_1h"] >= 2
+        # Dashboard views are not logged as API requests; only the fixture lines count.
+        assert data["requests_last_1h"] == 2
         status, _, _ = _get(f"{url}/dashboard/stats?token=wrong-token")
         assert status == 401
     finally:
@@ -721,3 +721,54 @@ def test_call_history_route_pages_beyond_fifty(
     finally:
         server.shutdown()
         server.server_close()
+
+
+def test_enriched_diagnostics_redact_credentials(tmp_path: Path) -> None:
+    path = tmp_path / "server.log"
+    lines = [
+        json.dumps(
+            {
+                "ts": NOW - 10,
+                "klass": "text",
+                "chosen_provider": "p1",
+                "chosen_model": "m1",
+                "latency_ms": 120.0,
+                "outcome": "error",
+                "spend_usd": 0.0,
+                "upstream_status": 429,
+                "error_body": "Bearer sk-abcdef123456 rejected api_key=mysecret",
+            }
+        ),
+        json.dumps(
+            {
+                "ts": NOW - 5,
+                "klass": "vision",
+                "chosen_provider": "p1",
+                "chosen_model": "m1",
+                "latency_ms": 80.0,
+                "outcome": "ok",
+                "spend_usd": 0.01,
+            }
+        ),
+    ]
+    path.write_text("\n".join(lines) + "\n")
+    data = _collect(path)
+    assert data["outcomes_24h"]["ok"] == 1
+    assert data["outcomes_24h"]["error"] == 1
+    assert data["latency_overall"]["n"] == 2
+    assert data["latency_by_class"]["vision"]["n"] == 1
+    assert len(data["recent_errors"]) == 1
+    err = data["recent_errors"][0]
+    assert err["upstream_status"] == 429
+    assert "sk-abcdef123456" not in err["error_body"]
+    assert "mysecret" not in err["error_body"]
+    html = render_dashboard_html(data)
+    for section in (
+        'id="outcomes-panel"',
+        'id="latency-overall"',
+        'id="classes-tbody"',
+        'id="errors-tbody"',
+        'id="history-filter"',
+    ):
+        assert section in html
+    assert "/control" in html

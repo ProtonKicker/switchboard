@@ -48,8 +48,8 @@ from switchboard.availability import (
 )
 from switchboard.canary import CanaryMonitor
 from switchboard.configfile import (
-    set_model_context_window,
     set_model_enabled,
+    set_model_fields,
 )
 from switchboard.cost import (
     UserSpendError,
@@ -277,6 +277,8 @@ class ProxyConfig:
     # with the routing pseudo-model "auto" only, so clients cannot enumerate
     # upstream models while the router still ignores explicit model names.
     expose_models: bool = True
+    # opt-in: let clients name an exact model; default is auto-only routing.
+    allow_model_pinning: bool = False
 
     def __post_init__(self) -> None:
         self.exec_semaphore = threading.BoundedSemaphore(self.exec_max_concurrent)
@@ -448,8 +450,18 @@ def _health_lanes(
     return lanes
 
 
+MAX_JSON_BODY_BYTES = 262_144
+
+
 def _read_json_body(handler: BaseHTTPRequestHandler) -> dict[str, Any]:
-    length = int(handler.headers.get("Content-Length", "0") or "0")
+    try:
+        length = int(handler.headers.get("Content-Length", "0") or "0")
+    except ValueError as exc:
+        raise ValueError("invalid Content-Length") from exc
+    if length < 0:
+        raise ValueError("invalid Content-Length")
+    if length > MAX_JSON_BODY_BYTES:
+        raise ValueError("request body exceeds 256 KB limit")
     raw = handler.rfile.read(length) if length > 0 else b""
     if not raw:
         raise ValueError("request body is required")
@@ -483,8 +495,10 @@ def _infer_class(payload: Mapping[str, Any]) -> str:
 
 
 def _resolve_model_name(payload: Mapping[str, Any]) -> str | None:
-    # Only auto is supported — ignore any explicit model name the client sends.
-    # Router always selects via ranking (ε-greedy free-tier, Thompson paid).
+    """An explicit model request, or None for auto routing."""
+    model = payload.get("model")
+    if isinstance(model, str) and model.strip() and model.strip().lower() != "auto":
+        return model.strip()
     return None
 
 
@@ -1231,14 +1245,16 @@ class _Handler(BaseHTTPRequestHandler):
         config = self.config
         health_models = model_health_over_log(config.providers)
         health_breakers = {name: state.mode for name, state in config.breaker_states.items()}
+        active_failures = _active_provider_failures(config)
         health_payload = {
             "lanes": _health_lanes(
                 config.providers,
                 health_models,
-                _active_provider_failures(config),
+                active_failures,
                 health_breakers,
                 config.provider_failure_ttl_s,
-            )
+            ),
+            "provider_failures": active_failures,
         }
         return collect_dashboard_data(
             log_path=None,
@@ -1415,7 +1431,13 @@ class _Handler(BaseHTTPRequestHandler):
         path = self.path.split("?", 1)[0].rstrip("/")
         presented: str | None = None
         authorized = False
-        if path in ("/dashboard", "/dashboard/stats", "/dashboard/history"):
+        if path in (
+            "/dashboard",
+            "/dashboard/stats",
+            "/dashboard/history",
+            "/control",
+            "/control/data",
+        ) or path.startswith("/api/control/"):
             # PLAN 9.2: the dashboard routes also accept ?token=<key>;
             # a Bearer header takes precedence. In keys mode the admin
             # token is not a user key, so it is accepted directly here.
@@ -1487,14 +1509,15 @@ class _Handler(BaseHTTPRequestHandler):
             )
             self._log_request(klass="text", outcome="ok")
             return
+        if path.startswith("/control") or path.startswith("/api/control/"):
+            self._handle_control_get(path)
+            return
         if path == "/dashboard":
             html = render_dashboard_html(self._dashboard_data(), host=self.headers.get("Host", ""))
             self._send_html(HTTPStatus.OK, html)
-            self._log_request(klass="text", outcome="ok")
             return
         if path == "/dashboard/stats":
             self._send_json(HTTPStatus.OK, self._dashboard_data())
-            self._log_request(klass="text", outcome="ok")
             return
         if path == "/dashboard/history":
             # One newest-first page of the full call log, so the pager can
@@ -1506,7 +1529,6 @@ class _Handler(BaseHTTPRequestHandler):
             except ValueError:
                 offset, limit = 0, 10
             self._send_json(HTTPStatus.OK, history_page(load_rows(), offset=offset, limit=limit))
-            self._log_request(klass="text", outcome="ok")
             return
         if path == "/api/providers":
             self._handle_api_providers_get()
@@ -1558,13 +1580,13 @@ class _Handler(BaseHTTPRequestHandler):
         except ValueError as exc:
             self._send_json(HTTPStatus.BAD_REQUEST, _json_error(str(exc), "invalid_request_error"))
             return
-        editable = {"enabled", "context_window"}
+        editable = {"enabled", "context_window", "cost_tier", "rank", "capabilities"}
         if not isinstance(payload, dict) or not editable & set(payload):
             self._send_json(
                 HTTPStatus.BAD_REQUEST,
                 _json_error(
-                    'body must include "enabled": true|false and/or '
-                    '"context_window": <positive int|null>',
+                    'body must include at least one of "enabled", "context_window", '
+                    '"cost_tier", "rank", "capabilities"',
                     "invalid_request_error",
                 ),
             )
@@ -1579,19 +1601,14 @@ class _Handler(BaseHTTPRequestHandler):
                 ),
             )
             return
-        enabled: bool | None = None
-        if "enabled" in payload:
-            raw_enabled = payload.get("enabled")
-            if not isinstance(raw_enabled, bool):
-                self._send_json(
-                    HTTPStatus.BAD_REQUEST,
-                    _json_error('"enabled" must be a boolean', "invalid_request_error"),
-                )
-                return
-            enabled = raw_enabled
-        context_window: int | None = None
+        if "enabled" in payload and not isinstance(payload["enabled"], bool):
+            self._send_json(
+                HTTPStatus.BAD_REQUEST,
+                _json_error('"enabled" must be a boolean', "invalid_request_error"),
+            )
+            return
         if "context_window" in payload:
-            raw_context = payload.get("context_window")
+            raw_context = payload["context_window"]
             if raw_context is not None and (
                 not isinstance(raw_context, int)
                 or isinstance(raw_context, bool)
@@ -1605,7 +1622,28 @@ class _Handler(BaseHTTPRequestHandler):
                     ),
                 )
                 return
-            context_window = raw_context
+        if "rank" in payload and (
+            not isinstance(payload["rank"], int)
+            or isinstance(payload["rank"], bool)
+            or payload["rank"] < 0
+        ):
+            self._send_json(
+                HTTPStatus.BAD_REQUEST,
+                _json_error('"rank" must be a non-negative integer', "invalid_request_error"),
+            )
+            return
+        if "capabilities" in payload and (
+            not isinstance(payload["capabilities"], list)
+            or not payload["capabilities"]
+            or any(not isinstance(cap, str) for cap in payload["capabilities"])
+        ):
+            self._send_json(
+                HTTPStatus.BAD_REQUEST,
+                _json_error(
+                    '"capabilities" must be a non-empty list of strings', "invalid_request_error"
+                ),
+            )
+            return
         if not self.config.config_path:
             self._send_json(
                 HTTPStatus.BAD_REQUEST,
@@ -1616,12 +1654,7 @@ class _Handler(BaseHTTPRequestHandler):
             )
             return
         try:
-            if enabled is not None:
-                set_model_enabled(self.config.config_path, provider_name, model_name, enabled)
-            if "context_window" in payload:
-                set_model_context_window(
-                    self.config.config_path, provider_name, model_name, context_window
-                )
+            set_model_fields(self.config.config_path, provider_name, model_name, payload)
         except ValidationError as exc:
             self._send_json(HTTPStatus.BAD_REQUEST, _json_error(str(exc), "invalid_request_error"))
             return
@@ -1631,12 +1664,9 @@ class _Handler(BaseHTTPRequestHandler):
         except ValidationError as exc:
             self._send_json(HTTPStatus.INTERNAL_SERVER_ERROR, _json_error(str(exc), "server_error"))
             return
-        applied: dict[str, Any] = {"ok": True, "provider": provider_name, "model": model_name}
-        if "enabled" in payload:
-            applied["enabled"] = enabled
-        if "context_window" in payload:
-            applied["context_window"] = context_window
-        self._send_json(HTTPStatus.OK, applied)
+        self._send_json(
+            HTTPStatus.OK, {"ok": True, "provider": provider_name, "model": model_name, **payload}
+        )
 
     def _reload_providers(self) -> None:
         """Re-parse providers from the config file and swap the live pool."""
@@ -1742,15 +1772,330 @@ class _Handler(BaseHTTPRequestHandler):
             return
         self._handle_price_override()
 
+    # ---- Control Panel API -------------------------------------------------
+
+    def _control_auth(self, *, admin_required: bool = False) -> bool:
+        """Authenticate a control-plane request; Bearer wins over ?token=."""
+        presented = _extract_bearer(self.headers.get("Authorization"))
+        token = presented if presented is not None else _query_token(self.path)
+        expected = _expected_token(self.config.env)
+        is_admin = token is not None and _token_matches(token, expected)
+        if self.config.auth_mode == AUTH_MODE_KEYS:
+            store = self._store()
+            user = None if store is None or token is None else store.resolve(token)
+            if is_admin:
+                user = "admin"
+            self.config.current_user = user
+            authorized = user is not None and (not admin_required or is_admin)
+        else:
+            authorized = is_admin
+        if not authorized:
+            self._log_denied()
+            self._send_json(
+                HTTPStatus.UNAUTHORIZED,
+                _json_error(
+                    "missing or invalid API key",
+                    "invalid_request_error",
+                    code="invalid_api_key",
+                ),
+            )
+            return False
+        return True
+
+    def _control_store(self) -> Any:
+        from switchboard.control_api import PreviewStore
+
+        server = self.server
+        if isinstance(server, ProxyServer) and server.preview_store is None:
+            server.preview_store = PreviewStore(clock=self.config.now)
+        return server.preview_store if isinstance(server, ProxyServer) else None
+
+    def _control_lock(self) -> Any:
+        server = self.server
+        return server.control_lock if isinstance(server, ProxyServer) else contextlib.nullcontext()
+
+    def _control_error(self, exc: Exception) -> None:
+        status = (
+            HTTPStatus.BAD_REQUEST
+            if isinstance(exc, ValueError)
+            else HTTPStatus.INTERNAL_SERVER_ERROR
+        )
+        self._send_json(status, _json_error(str(exc), "invalid_request_error"))
+
+    def _control_reload(self) -> None:
+        from switchboard.control_api import reload_config
+
+        with self._control_lock():
+            reload_config(self.config, os.environ)
+            server = self.server
+            if self.config.config_path and isinstance(server, ProxyServer):
+                with contextlib.suppress(OSError):
+                    server.config_mtime = os.stat(self.config.config_path).st_mtime_ns
+
+    def _handle_control_get(self, path: str) -> None:
+        from switchboard.control_api import pool_snapshot
+
+        if path == "/control":
+            from switchboard.control_view import render_control_html
+
+            snapshot = pool_snapshot(self.config, os.environ)
+            html = render_control_html(snapshot, host=self.headers.get("Host", ""))
+            self._send_html(HTTPStatus.OK, html)
+            return
+        if path == "/control/data":
+            self._send_json(HTTPStatus.OK, pool_snapshot(self.config, os.environ))
+            return
+        if path == "/api/control/keys":
+            if not self._control_auth(admin_required=True):
+                return
+            store = self._store()
+            self._send_json(HTTPStatus.OK, {"keys": [] if store is None else store.list_keys()})
+            return
+        self._send_json(HTTPStatus.NOT_FOUND, _json_error("not found", "not_found"))
+
+    def _handle_control_post(self, path: str) -> None:
+        from switchboard import configfile
+        from switchboard.control_api import ControlError, sync_free_plan
+        from switchboard.free_models import ProviderPlan
+
+        try:
+            payload = _read_json_body(self)
+        except ValueError as exc:
+            self._control_error(exc)
+            return
+        try:
+            if path == "/api/control/preview":
+                action = payload.get("action")
+                target = str(payload.get("target") or "")
+                params = payload.get("params") or {}
+                if not isinstance(params, dict):
+                    raise ControlError("params must be an object")
+                store = self._control_store()
+                if action == "remove_provider":
+                    summary = f"Delete provider {target!r} and all its models"
+                    changes = {"provider": target}
+                elif action == "remove_model":
+                    provider, sep, model = target.partition("/")
+                    if not sep:
+                        raise ControlError("target must be 'provider/model'")
+                    summary = f"Delete model {model!r} from provider {provider!r}"
+                    changes = {"provider": provider, "model": model}
+                elif action == "keys_revoke":
+                    summary = f"Revoke user key {target!r}"
+                    changes = {"key_id": target}
+                elif action == "sync_free_apply":
+                    plan = sync_free_plan(
+                        self.config,
+                        os.environ,
+                        disable_missing=bool(params.get("disable_missing", False)),
+                        provider_filter=params.get("providers"),
+                        include_all=bool(params.get("include_all", False)),
+                    )
+                    summary = (
+                        f"Add {plan['summary']['to_add']} free model(s), "
+                        f"disable {plan['summary']['to_disable']} vanished model(s)"
+                    )
+                    changes = plan
+                else:
+                    raise ControlError(f"unknown destructive action {action!r}")
+                preview_id = store.create(action, target, summary, changes)
+                self._send_json(
+                    HTTPStatus.OK,
+                    {
+                        "preview_id": preview_id,
+                        "action": action,
+                        "target": target,
+                        "summary": summary,
+                    },
+                )
+                return
+            if path == "/api/control/providers":
+                if not self.config.config_path:
+                    raise ControlError("no config path is bound")
+                if "api_key" in payload:
+                    raise ControlError(
+                        "provider keys must be configured through an environment variable"
+                    )
+                with self._control_lock():
+                    configfile.add_provider(self.config.config_path, payload)
+                    self._control_reload()
+                self._send_json(HTTPStatus.OK, {"ok": True, "provider": payload.get("name")})
+                return
+            if path == "/api/control/keys":
+                store = self._store()
+                if store is None:
+                    raise ControlError("per-user keys are only available in keys auth mode")
+                issued = store.issue(payload.get("user_id"))
+                self._send_json(
+                    HTTPStatus.OK,
+                    {
+                        "ok": True,
+                        "key_id": issued.key_id,
+                        "user_id": issued.user_id,
+                        "key": issued.plaintext,
+                    },
+                )
+                return
+            if path == "/api/control/sync-free/preview":
+                plan = sync_free_plan(
+                    self.config,
+                    os.environ,
+                    disable_missing=bool(payload.get("disable_missing", False)),
+                    provider_filter=payload.get("providers"),
+                    include_all=bool(payload.get("include_all", False)),
+                )
+                self._send_json(HTTPStatus.OK, plan)
+                return
+            if path == "/api/control/sync-free/apply":
+                store = self._control_store()
+                entry = store.consume(payload.get("preview_id"), "sync_free_apply", "")
+                plan = entry["changes"]
+                plans = [ProviderPlan(**item) for item in plan["plans"]]
+                if not self.config.config_path:
+                    raise ControlError("no config path is bound")
+                with self._control_lock():
+                    counts = configfile.apply_free_models(
+                        self.config.config_path, plans, disable_missing=plan["disable_missing"]
+                    )
+                    self._control_reload()
+                self._send_json(HTTPStatus.OK, {"ok": True, **counts})
+                return
+            if path == "/api/control/probe":
+                from switchboard.probe import run_probe, summarize
+
+                results = run_probe(
+                    config_path=Path(self.config.config_path or "switchboard.yaml"),
+                    out_path=Path(os.environ.get("SWITCHBOARD_PROBE_OUT", "data/probe.json")),
+                )
+                self._send_json(HTTPStatus.OK, {"ok": True, "summary": summarize(results)})
+                return
+            if path == "/api/control/capabilities":
+                from switchboard.capabilities import run_capabilities
+
+                cap_plan = run_capabilities(dry_run=True)
+                self._send_json(HTTPStatus.OK, {"ok": True, "plan": cap_plan})
+                return
+            self._send_json(HTTPStatus.NOT_FOUND, _json_error("not found", "not_found"))
+        except (ValueError, OSError) as exc:
+            self._control_error(exc)
+
+    def _handle_control_patch(self, path: str) -> None:
+        from switchboard import configfile
+        from switchboard.control_api import ControlError
+
+        try:
+            payload = _read_json_body(self)
+        except ValueError as exc:
+            self._control_error(exc)
+            return
+        try:
+            m = re.match(r"^/api/control/providers/([^/]+)$", path)
+            if m:
+                if not self.config.config_path:
+                    raise ControlError("no config path is bound")
+                with self._control_lock():
+                    configfile.update_provider(self.config.config_path, m.group(1), payload)
+                    self._control_reload()
+                self._send_json(HTTPStatus.OK, {"ok": True, "provider": m.group(1)})
+                return
+            if path == "/api/control/settings":
+                if not self.config.config_path:
+                    raise ControlError("no config path is bound")
+                with self._control_lock():
+                    configfile.set_top_level_fields(self.config.config_path, payload)
+                    self._control_reload()
+                self._send_json(HTTPStatus.OK, {"ok": True, "settings": payload})
+                return
+            self._send_json(HTTPStatus.NOT_FOUND, _json_error("not found", "not_found"))
+        except (ValueError, OSError) as exc:
+            self._control_error(exc)
+
+    def _handle_control_delete(self, path: str) -> None:
+        from switchboard import configfile
+        from switchboard.control_api import ControlError
+        from switchboard.price_overrides import clear_overrides, resolve_overrides_path
+
+        try:
+            payload = None
+            if (self.headers.get("Content-Length") or "0") != "0":
+                payload = _read_json_body(self)
+            preview_id = (payload or {}).get("preview_id") or _query_param(self.path, "preview_id")
+            if not self.config.config_path:
+                raise ControlError("no config path is bound")
+            store = self._control_store()
+            m = re.match(r"^/api/control/providers/([^/]+)/models/([^/]+)$", path)
+            if m:
+                provider, model = m.group(1), m.group(2)
+                store.consume(preview_id, "remove_model", f"{provider}/{model}")
+                with self._control_lock():
+                    configfile.remove_model(self.config.config_path, provider, model)
+                    self._control_reload()
+                self._send_json(HTTPStatus.OK, {"ok": True, "provider": provider, "model": model})
+                return
+            m = re.match(r"^/api/control/providers/([^/]+)$", path)
+            if m:
+                provider = m.group(1)
+                store.consume(preview_id, "remove_provider", provider)
+                with self._control_lock():
+                    configfile.remove_provider(self.config.config_path, provider)
+                    self._control_reload()
+                self._send_json(HTTPStatus.OK, {"ok": True, "provider": provider})
+                return
+            m = re.match(r"^/api/control/keys/([^/]+)$", path)
+            if m:
+                key_id = m.group(1)
+                store.consume(preview_id, "keys_revoke", key_id)
+                key_store = self._store()
+                if key_store is None:
+                    raise ControlError("per-user keys are only available in keys auth mode")
+                key_store.revoke(key_id)
+                self._send_json(HTTPStatus.OK, {"ok": True, "key_id": key_id})
+                return
+            m = re.match(r"^/api/control/prices/([^/]+)$", path)
+            if m:
+                overrides = clear_overrides(resolve_overrides_path(), m.group(1))
+                self._send_json(HTTPStatus.OK, {"ok": True, "overrides": overrides})
+                return
+            self._send_json(HTTPStatus.NOT_FOUND, _json_error("not found", "not_found"))
+        except (ValueError, OSError) as exc:
+            self._control_error(exc)
+
     def do_PATCH(self) -> None:
         self._begin_request()
+        self._maybe_reload_providers()
+        path = self.path.split("?", 1)[0].rstrip("/")
+        if path.startswith("/api/control/"):
+            if not self._control_auth(admin_required=True):
+                return
+            self._handle_control_patch(path)
+            return
+        if path.startswith("/api/providers/"):
+            if not self._control_auth(admin_required=True):
+                return
+            m = re.match(r"^/api/providers/([^/]+)/models/([^/]+)$", path)
+            if m:
+                self._handle_api_model_patch(m.group(1), m.group(2))
+                return
+            self._send_json(HTTPStatus.NOT_FOUND, _json_error("not found", "not_found"))
+            return
         if not self._authorized():
             self._log_denied()
             return
-        path = self.path.split("?", 1)[0]
         m = re.match(r"^/api/providers/([^/]+)/models/([^/]+)$", path)
         if m:
             self._handle_api_model_patch(m.group(1), m.group(2))
+            return
+        self._send_json(HTTPStatus.NOT_FOUND, _json_error("not found", "not_found"))
+        self._log_request(klass="text", outcome="error")
+
+    def do_DELETE(self) -> None:
+        self._begin_request()
+        self._maybe_reload_providers()
+        path = self.path.split("?", 1)[0].rstrip("/")
+        if path.startswith("/api/control/"):
+            if not self._control_auth(admin_required=True):
+                return
+            self._handle_control_delete(path)
             return
         self._send_json(HTTPStatus.NOT_FOUND, _json_error("not found", "not_found"))
         self._log_request(klass="text", outcome="error")
@@ -1784,7 +2129,13 @@ class _Handler(BaseHTTPRequestHandler):
     def do_POST(self) -> None:
         self._begin_request()
         self._maybe_reload_providers()
-        if self.path.split("?", 1)[0].rstrip("/") == "/dashboard/prices":
+        path = self.path.split("?", 1)[0].rstrip("/")
+        if path.startswith("/api/control/"):
+            if not self._control_auth(admin_required=True):
+                return
+            self._handle_control_post(path)
+            return
+        if path == "/dashboard/prices":
             self._handle_dashboard_write()
             return
         if not self._authorized():
@@ -1827,9 +2178,16 @@ class _Handler(BaseHTTPRequestHandler):
             self._log_request(klass=klass, outcome="error")
             return
 
+        routing_payload = (
+            payload
+            if self.config.allow_model_pinning
+            else {key: value for key, value in payload.items() if key != "model"}
+        )
         try:
             no_breaker = self.headers.get("X-Switchboard-No-Breaker", "").strip() == "1"
-            candidate = _select_candidate(self.config, payload, update_breakers=not no_breaker)
+            candidate = _select_candidate(
+                self.config, routing_payload, update_breakers=not no_breaker
+            )
         except RoutingError as exc:
             self._send_json(HTTPStatus.BAD_REQUEST, _json_error(str(exc), "routing_error"))
             self._log_request(klass=klass, outcome="error")
@@ -1852,7 +2210,7 @@ class _Handler(BaseHTTPRequestHandler):
                 for c in _candidates_for_class(self.config.providers, klass)
                 if c.provider == target
             ]
-            requested_model = _resolve_model_name(payload)
+            requested_model = _resolve_model_name(routing_payload)
             if requested_model is not None:
                 matching = [c for c in matching if c.model.name == requested_model]
             if matching:
@@ -2350,6 +2708,10 @@ class ProxyServer(ThreadingHTTPServer):
         # mtime_ns of the config file at the last provider reload, so each
         # request can pick up external edits with a single stat().
         self.config_mtime: int | None = None
+        # Serialize control-plane config writes + reloads, and hold the
+        # single-use confirmation codes for destructive actions.
+        self.control_lock = threading.RLock()
+        self.preview_store: Any = None
 
     def server_close(self) -> None:
         try:

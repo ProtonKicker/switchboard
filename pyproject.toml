@@ -58,9 +58,11 @@ ignore = ["S101"]
 
 [tool.ruff.lint.per-file-ignores]
 "tests/*" = ["S101", "S105", "S106", "S311"]
-# dashboard.py embeds the HTML/CSS/JS template; E501 on those string lines
-# is not actionable Python style.
-"switchboard/dashboard.py" = ["E501"]
+# Dashboard templates and shared assets embed HTML/CSS/JS; E501 on those
+# string lines is not actionable Python style.
+"switchboard/dashboard*.py" = ["E501"]
+"switchboard/control_view.py" = ["E501"]
+"switchboard/ui_assets.py" = ["E501"]
 # Probe/ops scripts hit operator-provided URLs (env-configurable, local hosts)
 "scripts/*" = ["S603", "S607", "S310"]
 # e2e harness: fixed test tokens, 127.0.0.1 URLs, the local interpreter as the

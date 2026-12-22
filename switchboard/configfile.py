@@ -43,14 +43,24 @@ def read_doc(path: Path | str) -> dict[str, Any]:
 
 
 def write_doc(path: Path | str, doc: dict[str, Any]) -> None:
-    """Persist a config document, preserving section order and unicode."""
+    """Persist a config document atomically, preserving section order."""
+    target = Path(path)
     text = yaml.safe_dump(
         doc,
         sort_keys=False,
         default_flow_style=False,
         allow_unicode=True,
     )
-    Path(path).write_text(text)
+    fd, temporary = tempfile.mkstemp(prefix=f".{target.name}.", dir=target.parent)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as stream:
+            stream.write(text)
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.replace(temporary, target)
+    finally:
+        if os.path.exists(temporary):
+            os.unlink(temporary)
 
 
 def _providers(doc: dict[str, Any]) -> list[Any]:
@@ -219,3 +229,85 @@ def apply_free_models(
     _validate_providers(doc)
     write_doc(path, doc)
     return counts
+
+
+def _find_provider(doc: dict[str, Any], name: str) -> dict[str, Any]:
+    for provider in _providers(doc):
+        if isinstance(provider, dict) and provider.get("name") == name:
+            return provider
+    raise ValidationError(f"provider {name!r} not found")
+
+
+_ALLOWED_PROVIDER_FIELDS = frozenset(
+    {
+        "cost_tier",
+        "base_url",
+        "command",
+        "models_command",
+        "key_env",
+        "output",
+        "answer_path",
+        "thinking",
+        "strip_patterns",
+        "answer_delimiter",
+        "env_allowlist",
+    }
+)
+_ALLOWED_MODEL_FIELDS = frozenset(
+    {"cost_tier", "rank", "capabilities", "enabled", "context_window"}
+)
+
+
+def update_provider(path: Path | str, name: str, fields: dict[str, Any]) -> None:
+    """Edit allowed provider fields; validation rejects bad kinds/field combos."""
+    unknown = sorted(set(fields) - _ALLOWED_PROVIDER_FIELDS)
+    if unknown:
+        raise ValidationError(f"provider update: unknown field(s) {unknown}")
+    doc = read_doc(path)
+    provider = _find_provider(doc, name)
+    provider.update(fields)
+    _validate_providers(doc)
+    write_doc(path, doc)
+
+
+def set_model_fields(path: Path | str, provider: str, model: str, fields: dict[str, Any]) -> None:
+    """Edit allowed model fields (cost tier, rank, capabilities, context, enabled)."""
+    unknown = sorted(set(fields) - _ALLOWED_MODEL_FIELDS)
+    if unknown:
+        raise ValidationError(f"model update: unknown field(s) {unknown}")
+    doc = read_doc(path)
+    found = _find_model(doc, provider, model)
+    if found is None:
+        raise ValidationError(f"model {model!r} not found under provider {provider!r}")
+    _, entry = found
+    for key, value in fields.items():
+        if key == "context_window" and value is None:
+            entry.pop("context_window", None)
+        else:
+            entry[key] = value
+    _validate_providers(doc)
+    write_doc(path, doc)
+
+
+def set_top_level_fields(path: Path | str, fields: dict[str, Any]) -> None:
+    """Edit top-level settings such as ``spend_caps`` and ``allow_model_pinning``."""
+    allowed = {"spend_caps", "allow_model_pinning", "expose_models", "rotation"}
+    unknown = sorted(set(fields) - allowed)
+    if unknown:
+        raise ValidationError(f"settings update: unknown field(s) {unknown}")
+    doc = read_doc(path)
+    for key, value in fields.items():
+        if key == "spend_caps":
+            if not isinstance(value, dict) or set(value) != {"ceiling_usd", "window_s"}:
+                raise ValidationError("spend_caps must define ceiling_usd and window_s")
+            for name in ("ceiling_usd", "window_s"):
+                num = value[name]
+                if isinstance(num, bool) or not isinstance(num, (int, float)) or float(num) <= 0:
+                    raise ValidationError(f"spend_caps.{name} must be a positive number")
+        elif key == "rotation":
+            if not isinstance(value, dict):
+                raise ValidationError("rotation must be a mapping")
+        elif not isinstance(value, bool):
+            raise ValidationError(f"{key} must be a boolean")
+        doc[key] = value
+    write_doc(path, doc)

@@ -42,3 +42,37 @@ def test_add_repeated_models_flag(tmp_path: Path) -> None:
     models = _models(tmp_path)
     assert [m["name"] for m in models] == ["gpt-4o", "embed-1"]
     assert models[1]["capabilities"] == ["default"]
+
+
+def test_add_exec_output_flags(tmp_path: Path) -> None:
+    cfg = tmp_path / "switchboard.yaml"
+    cfg.write_text("providers: []\n")
+    argv = [
+        "add",
+        "cli",
+        "--kind",
+        "exec",
+        "--command",
+        "cline -p {prompt}",
+        "--output",
+        "ndjson",
+        "--thinking",
+        "error",
+        "--answer-delimiter",
+        "FINAL:",
+        "--strip-pattern",
+        "^banner",
+        "--env-allowlist",
+        "CLI_API_KEY",
+        "--models",
+        "cline-default,text",
+        "--config",
+        str(cfg),
+    ]
+    assert main(argv) == 0
+    provider = yaml.safe_load(cfg.read_text())["providers"][0]
+    assert provider["output"] == "ndjson"
+    assert provider["thinking"] == "error"
+    assert provider["answer_delimiter"] == "FINAL:"
+    assert provider["strip_patterns"] == ["^banner"]
+    assert provider["env_allowlist"] == ["CLI_API_KEY"]

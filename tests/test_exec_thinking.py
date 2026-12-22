@@ -17,7 +17,9 @@ from switchboard.exec_upstream import _clean
         ("<thinking/>kept", "kept"),
         ("<reasoning source='cli' />done", "done"),
         ("no tags at all", "no tags at all"),
-        ("<thinking>unclosed", "<thinking>unclosed"),
+        ("<thinking>unclosed", ""),
+        ("<think>plan</think>answer", "answer"),
+        ("[thinking]\npreamble\n[/thinking]answer", "answer"),
     ],
 )
 def test_clean_strips_thinking_blocks(raw: str, expected: str) -> None:

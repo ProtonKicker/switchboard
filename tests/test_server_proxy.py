@@ -1520,3 +1520,23 @@ def test_unknown_context_window_always_fits() -> None:
         Candidate(provider="p", cost_tier="cheap", model=_model("m", frozenset({"text"}), None))
     ]
     assert _filter_by_context(candidates, 999_999_999) == candidates
+
+
+def test_model_pinning_is_opt_in() -> None:
+    fake = FakeTransport(
+        [
+            (200, {"choices": [{"message": {"content": "ok"}}]}),
+            (200, {"choices": [{"message": {"content": "ok"}}]}),
+        ]
+    )
+    server, base = _start_server(transport=fake)
+    try:
+        payload = {"model": "pricey-model", "messages": [{"role": "user", "content": "hi"}]}
+        _request("POST", f"{base}/v1/chat/completions", payload)
+        assert fake.calls[0].body["model"] == "cheap-model"
+        server.proxy_config.allow_model_pinning = True
+        _request("POST", f"{base}/v1/chat/completions", payload)
+        assert fake.calls[1].body["model"] == "pricey-model"
+    finally:
+        server.shutdown()
+        server.server_close()

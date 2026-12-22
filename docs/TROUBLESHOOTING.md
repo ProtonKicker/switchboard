@@ -124,6 +124,16 @@ response. Clients that require server-sent events will not get them. There is
 also no retry on a failed upstream call inside one request; the next request is
 routed again from scratch.
 
+### Local CLI agent stopped seeing its key, or leaks thinking
+
+`kind: exec` subprocesses no longer inherit the server's environment. If a
+CLI needs its own API key variable or profile directory, list its name under
+`env_allowlist` on that provider (or pass `--env-allowlist NAME` to
+`switchboard add`). If reasoning, tool logs, or progress banners still reach
+clients, set `output: json` or `output: ndjson` with `answer_path`, or use
+`strip_patterns` / `answer_delimiter` / `thinking: error` for plain text.
+An empty or ambiguous answer is returned as `502`, never as an empty success.
+
 ## Local checks
 
     # is the config valid at all?

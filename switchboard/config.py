@@ -27,6 +27,7 @@ _TOP_LEVEL_FIELDS = {
     "free_epsilon",
     "rotation",
     "expose_models",
+    "allow_model_pinning",
     "exec_max_concurrent",
     "exec_queue_timeout_s",
     "provider_failure_ttl_s",
@@ -178,6 +179,9 @@ def load_config(
     expose_models = raw.get("expose_models", True)
     if not isinstance(expose_models, bool):
         raise ValidationError("expose_models must be a boolean")
+    allow_model_pinning = raw.get("allow_model_pinning", False)
+    if not isinstance(allow_model_pinning, bool):
+        raise ValidationError("allow_model_pinning must be a boolean")
     exec_max_concurrent = raw.get("exec_max_concurrent", 3)
     if (
         not isinstance(exec_max_concurrent, int)
@@ -220,6 +224,7 @@ def load_config(
         rotation_weighted=rotation_weighted,
         rotation_backoff_s=rotation_backoff_s,
         expose_models=expose_models,
+        allow_model_pinning=allow_model_pinning,
         exec_max_concurrent=exec_max_concurrent,
         exec_queue_timeout_s=exec_queue_timeout_s,
         provider_failure_ttl_s=provider_failure_ttl_s,

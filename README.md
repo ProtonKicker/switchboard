@@ -155,9 +155,16 @@ Upstream contract: OpenAI-compatible chat completions. Anything that speaks
 that protocol is a provider — that is what makes local models (Ollama, vLLM)
 first-class citizens instead of a special case. A CLI-only agent fits too:
 `kind: exec` runs a local CLI (cline, opencode, kilo, codebuddy, ...) as the
-upstream and serves its stdout as the reply. The same port also answers the
-Anthropic Messages API at `POST /v1/messages` (non-streaming), translated to the
-same routing, cost gate, and breaker.
+upstream and serves only its final answer as the reply — reasoning traces are
+stripped (or rejected), structured JSON/NDJSON output is supported, and the
+CLI subprocess receives only an explicit allowlist of environment variables.
+The same port also answers the Anthropic Messages API at `POST /v1/messages`
+(non-streaming), translated to the same routing, cost gate, and breaker.
+
+The same port serves **two dashboards**: `/dashboard` for viewing usage,
+health, latency, and call history, and `/control` for a full control panel that
+mirrors every `switchboard` CLI command. See
+[DASHBOARDS.md](docs/DASHBOARDS.md).
 
 ### Managing providers from the CLI
 

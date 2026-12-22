@@ -119,6 +119,14 @@ def test_unknown_top_level_field_rejected(tmp_path: Path) -> None:
         _load(tmp_path, {**VALID, "typo": True})
 
 
+def test_allow_model_pinning_defaults_off_and_is_validated(tmp_path: Path) -> None:
+    assert _load(tmp_path, VALID).allow_model_pinning is False
+    enabled = _load(tmp_path, {**VALID, "allow_model_pinning": True})
+    assert enabled.allow_model_pinning is True
+    with pytest.raises(ValidationError, match="allow_model_pinning must be a boolean"):
+        _load(tmp_path, {**VALID, "allow_model_pinning": "yes"})
+
+
 def test_auth_keys_mode_loads_with_usable_file(tmp_path: Path) -> None:
     key_path = tmp_path / "keys.sqlite"
     config = {

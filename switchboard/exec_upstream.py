@@ -24,7 +24,6 @@ from __future__ import annotations
 
 import json
 import os
-import re
 import signal
 import subprocess
 import threading
@@ -34,27 +33,8 @@ from collections.abc import Mapping, Sequence
 from typing import Any, cast
 
 from .cost import estimate_tokens
+from .exec_output import ExecOutputError, build_exec_env, clean_text, extract_answer
 from .providers import KIND_EXEC, Provider
-
-# CSI sequences (colors, cursor movement) and OSC sequences (title bars).
-_ANSI_CSI = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]")
-_ANSI_OSC = re.compile(r"\x1b\][^\x07\x1b]*(\x07|\x1b\\)")
-
-# Reasoning / "thinking" traces that agent CLIs (cline, opencode, kilo, ...)
-# emit on stdout alongside the real answer. They are internal monologue, not
-# assistant output, so they are stripped before the text reaches a client.
-# Matches <tag>...</thinking> pairs (case-insensitive, multiline) and
-# self-closing <tag /> forms for the common reasoning-tag names.
-_THINKING_PAIR = re.compile(
-    r"<\s*(thinking|reasoning|thought|thoughts|analysis)\b[^>]*>\s*"
-    r"(.*?)"
-    r"<\s*/\s*\1\s*>",
-    re.IGNORECASE | re.DOTALL,
-)
-_THINKING_SELF_CLOSE = re.compile(
-    r"<\s*(thinking|reasoning|thought|thoughts|analysis)\b[^>]*\s*/\s*>",
-    re.IGNORECASE,
-)
 
 _ERROR_TAIL = 400
 
@@ -94,12 +74,11 @@ def classify_exec_failure(status: int, payload: object) -> str:
 
 
 def _clean(text: str) -> str:
-    """Strip ANSI escapes, reasoning/thinking traces, and surrounding whitespace
-    from CLI output. Thinking blocks are internal model monologue, not output.
-    """
-    text = _THINKING_PAIR.sub("", text)
-    text = _THINKING_SELF_CLOSE.sub("", text)
-    return _ANSI_OSC.sub("", _ANSI_CSI.sub("", text)).strip()
+    """Best-effort cleanup for stderr diagnostics (never raises)."""
+    try:
+        return clean_text(text, fail_on_empty=False)
+    except ExecOutputError:
+        return ""
 
 
 def _error(message: str, type_: str = "upstream_error") -> dict[str, Any]:
@@ -232,6 +211,7 @@ def exec_transport(
     timeout: float,
     semaphore: threading.BoundedSemaphore | None = None,
     queue_timeout: float = 30.0,
+    env: Mapping[str, str] | None = None,
 ) -> tuple[int, dict[str, Any] | bytes]:
     """Run an exec provider's CLI for one chat request.
 
@@ -256,6 +236,7 @@ def exec_transport(
     if not acquired:
         return 503, _error("exec queue saturated")
     try:
+        source_env = os.environ if env is None else env
         proc = subprocess.Popen(  # noqa: S603 - argv only, no shell
             argv,
             stdin=subprocess.PIPE if stdin_text is not None else subprocess.DEVNULL,
@@ -265,6 +246,7 @@ def exec_transport(
             encoding="utf-8",
             errors="replace",
             start_new_session=True,
+            env=build_exec_env(provider, source_env),
         )
     except FileNotFoundError:
         if semaphore is not None:
@@ -290,9 +272,10 @@ def exec_transport(
             detail = _clean(stderr)[-_ERROR_TAIL:] or _clean(stdout)[-_ERROR_TAIL:]
             suffix = f": {detail}" if detail else ""
             return 502, _error(f"exec provider {provider.name!r} exited {proc.returncode}{suffix}")
-        text = _clean(stdout)
-        if not text:
-            return 502, _error(f"exec provider {provider.name!r}: produced no output")
+        try:
+            text = extract_answer(stdout, provider)
+        except ExecOutputError as exc:
+            return 502, _error(f"exec provider {provider.name!r}: {exc}")
         return 200, _completion(model, text, prompt, stream=bool(body.get("stream")))
     finally:
         if semaphore is not None:
@@ -310,7 +293,7 @@ def call_upstream(
 ) -> tuple[int, Any]:
     """Send one request to ``provider``: HTTP for local/remote, subprocess for exec."""
     if provider.kind == KIND_EXEC:
-        return exec_transport(provider, body, timeout, exec_semaphore, exec_queue_timeout_s)
+        return exec_transport(provider, body, timeout, exec_semaphore, exec_queue_timeout_s, env)
     key = provider.resolve_key(dict(env))
     headers = {"Content-Type": "application/json"}
     if key:

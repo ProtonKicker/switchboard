@@ -14,6 +14,7 @@ import os
 import shlex
 import subprocess
 import sys
+from collections.abc import Mapping
 from datetime import date
 from pathlib import Path
 from typing import Any
@@ -33,6 +34,7 @@ from .configfile import (
     set_model_context_window,
     set_model_enabled,
 )
+from .exec_output import build_exec_env
 from .free_models import (
     http_model_ids,
     is_free_model,
@@ -133,6 +135,33 @@ def build_parser() -> argparse.ArgumentParser:
         help="exec kind: argv that lists the CLI's models (for `sync-free`), e.g. 'kilo models'",
     )
     add.add_argument("--key-env")
+    add.add_argument(
+        "--output",
+        choices=["text", "json", "ndjson"],
+        default=None,
+        help="exec kind: how the CLI prints its answer (default: text)",
+    )
+    add.add_argument("--answer-path", help="exec kind: dot path to the final answer in JSON")
+    add.add_argument(
+        "--thinking",
+        choices=["strip", "error"],
+        default=None,
+        help="exec kind: strip reasoning traces or reject them (default: strip)",
+    )
+    add.add_argument(
+        "--strip-pattern",
+        action="append",
+        default=[],
+        help="exec kind: regex to remove from text output (repeatable)",
+    )
+    add.add_argument("--answer-delimiter", help="exec kind: keep text after this marker")
+    add.add_argument(
+        "--env-allowlist",
+        action="append",
+        default=[],
+        metavar="NAME",
+        help="exec kind: env var name the CLI may see (repeatable)",
+    )
     add.add_argument(
         "--models",
         required=True,
@@ -410,6 +439,30 @@ def _cmd_add(args: argparse.Namespace) -> int:
         provider["base_url"] = args.base_url
     if args.key_env:
         provider["key_env"] = args.key_env
+    if args.kind == KIND_EXEC:
+        if args.output is not None:
+            provider["output"] = args.output
+        if args.answer_path is not None:
+            provider["answer_path"] = args.answer_path
+        if args.thinking is not None:
+            provider["thinking"] = args.thinking
+        if args.strip_pattern:
+            provider["strip_patterns"] = args.strip_pattern
+        if args.answer_delimiter is not None:
+            provider["answer_delimiter"] = args.answer_delimiter
+        if args.env_allowlist:
+            provider["env_allowlist"] = args.env_allowlist
+    else:
+        for flag in (
+            "output",
+            "answer_path",
+            "thinking",
+            "strip_pattern",
+            "answer_delimiter",
+            "env_allowlist",
+        ):
+            if getattr(args, flag) not in (None, []):
+                raise ValidationError(f"add: --{flag.replace('_', '-')} only applies to kind exec")
     models = []
     for spec in args.models:
         parts = [part.strip() for part in spec.split(",") if part.strip()]
@@ -489,7 +542,10 @@ def _cmd_context(args: argparse.Namespace) -> int:
 
 
 def _collect_listings(
-    providers: list[Provider], timeout: float, include_all: bool = False
+    providers: list[Provider],
+    timeout: float,
+    include_all: bool = False,
+    env: Mapping[str, str] | None = None,
 ) -> tuple[dict[str, list[str]], dict[str, str]]:
     """Free model ids each provider currently lists, plus per-provider errors.
 
@@ -511,6 +567,7 @@ def _collect_listings(
                     text=True,
                     timeout=timeout,
                     check=False,
+                    env=build_exec_env(provider, os.environ if env is None else env),
                 )
                 if proc.returncode != 0:
                     detail = (proc.stderr or proc.stdout).strip()[-300:]
@@ -519,7 +576,11 @@ def _collect_listings(
                 ids = parse_model_listing(proc.stdout)
             else:
                 assert provider.base_url is not None
-                ids = http_model_ids(provider.base_url, provider.resolve_key(), timeout)
+                ids = http_model_ids(
+                    provider.base_url,
+                    provider.resolve_key(os.environ if env is None else env),
+                    timeout,
+                )
         except (OSError, subprocess.TimeoutExpired, ValueError) as exc:
             errors[provider.name] = str(exc)[:300]
             continue

@@ -100,6 +100,7 @@ do not have its key.
 | `free_epsilon` | number | no | Cost tolerance for treating near-zero-cost models as free. |
 | `rotation` | mapping | no | Provider rotation: spread free-tier traffic across the pool and back off throttled upstreams. See [`rotation`](#rotation). |
 | `expose_models` | boolean | no | When `false`, `GET /v1/models` returns only the routing pseudo-model `auto` instead of the pool. Defaults to `true`. |
+| `allow_model_pinning` | boolean | no | When `true`, a client's `model` field can name an exact model instead of `auto`. Defaults to `false` (auto-only routing). |
 | `exec_max_concurrent` | integer | no | Maximum concurrent `exec` provider subprocesses across the hub; further requests queue. Must be >= 1. Defaults to `3`. |
 | `exec_queue_timeout_s` | number | no | Seconds a request may wait for an exec slot before the hub answers `503 exec queue saturated`. Defaults to `30`. |
 | `provider_failure_ttl_s` | number | no | Seconds an exec provider auth or credit failure remains active for routing and health. Defaults to `900`. |
@@ -141,6 +142,12 @@ not decide routing; capability fit, cost tier, and availability do.
 | `key_env` | string or null | no | Name of an environment variable holding this upstream's key. The value itself never enters the config. |
 | `api_key` | string or null | no | Inline key, usually a `${NAME}` reference. Resolved at load time. |
 | `models_command` | list of strings | no | `exec` kind only: argv that prints the CLI's current model lineup (for `switchboard sync-free`). |
+| `output` | string | `exec` kind | How the CLI prints its answer: `text` (default), `json`, or `ndjson`. Structured modes let the router ignore thinking and tool events. |
+| `answer_path` | string or null | `exec` kind | Dot path to the final answer inside a JSON event (for example `choices.0.message.content`). Requires `output: json` or `ndjson`. |
+| `thinking` | string | `exec` kind | `strip` (default) removes reasoning traces; `error` rejects the reply if any reasoning appears. |
+| `strip_patterns` | list of strings | `exec` kind | Extra regexes removed from text output (at most 16). |
+| `answer_delimiter` | string or null | `exec` kind | Keep only the text after the last occurrence of this marker. A missing marker is an error. |
+| `env_allowlist` | list of strings | `exec` kind | Exact environment variable names forwarded to the CLI child, in addition to harmless system defaults. Without it, the CLI sees no API keys. |
 
 Rules the loader enforces:
 
@@ -252,10 +259,22 @@ with `cline --data-dir DIR/data --config DIR auth -p openai -k KEY -m MODEL
 -b BASE_URL` first (an OpenAI-compatible endpoint such as switchboard itself
 or a local proxy works).
 
-Because stdout is the answer verbatim, a CLI that prints reasoning or
-progress to stdout leaks it into the reply (cline prints a `[thinking]`
-preamble). Prefer flags that keep stdout to the final answer, or accept the
-noise. `e2e/real_cli_smoke.py` runs these CLIs through the proxy when they are
+Only the final answer reaches the client. By default (`output: text`) the
+router strips ANSI escapes, reasoning blocks (`<think>`, `<thinking>`,
+`[thinking]`, `<reasoning>`, `<analysis>`, … including unclosed blocks) and
+applies optional `strip_patterns` / `answer_delimiter`. Set `thinking: error`
+if you want reasoning output to be rejected instead of stripped. If your CLI
+supports a JSON or JSON-lines print mode, prefer `output: json` or
+`output: ndjson` with `answer_path` — the router then ignores thinking, tool,
+and status events entirely and fails closed if no final answer event appears.
+
+Exec subprocesses do **not** inherit the server's environment: they receive a
+small set of harmless system variables (`PATH`, `HOME`, locale, …) plus the
+exact names listed in `env_allowlist`. If a CLI needs its own API key or config
+directory, add that variable name to `env_allowlist`. `sync-free`'s
+`models_command` follows the same rule.
+
+`e2e/real_cli_smoke.py` runs these CLIs through the proxy when they are
 installed and logged in; it is opt-in and not part of CI.
 
 `switchboard add` writes the same config:
@@ -336,9 +355,11 @@ How a request picks a class:
 - Otherwise, any `image_url` content part makes it a `vision` request.
 - Otherwise it is a `text` request.
 
-Set `"model": "auto"` (or omit `model`) to let routing choose. Set an exact
-model name to pin that model; if the model exists but does not satisfy the
-requested class, the proxy fails closed with `400` instead of serving it.
+Set `"model": "auto"` (or omit `model`) to let routing choose. By default the
+proxy ignores any other `model` value so clients cannot bypass rotation and
+spend policy. Set `allow_model_pinning: true` at the top level to allow exact
+model names; if the named model exists but does not satisfy the requested
+class, the proxy fails closed with `400` instead of serving it.
 
 ## `auth`
 
@@ -487,6 +508,12 @@ providers[].cost_tier
 providers[].key_env
 providers[].api_key
 providers[].models_command
+providers[].output
+providers[].answer_path
+providers[].thinking
+providers[].strip_patterns
+providers[].answer_delimiter
+providers[].env_allowlist
 providers[].models[].name
 providers[].models[].capabilities
 providers[].models[].context_window
@@ -502,6 +529,7 @@ spend_caps.window_s
 free_epsilon
 rotation
 expose_models
+allow_model_pinning
 exec_max_concurrent
 exec_queue_timeout_s
 provider_failure_ttl_s
@@ -524,6 +552,9 @@ auth_modes: single keys
 - [Ollama (fully local)](QUICKSTART_OLLAMA.md)
 - [SiliconFlow](QUICKSTART_SILICONFLOW.md)
 - [OpenAI](QUICKSTART_OPENAI.md)
+
+For the two web dashboards (`/dashboard` for viewing, `/control` for managing
+everything in this file), see [DASHBOARDS.md](DASHBOARDS.md).
 
 See [TROUBLESHOOTING.md](TROUBLESHOOTING.md) for every boot and runtime error
 message, and [INSTALL.md](INSTALL.md) for installation and the cold-start smoke

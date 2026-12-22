@@ -42,6 +42,26 @@ CAPABILITY_CLASSES = frozenset({"text", "vision", "long", "fast", "default"})
 # a price for a model the sheet does not name.
 COST_TIERS = ("free", "cheap", "mid", "premium")
 
+# Output contract for exec providers (local CLI agents). ``text`` keeps the
+# historical stdout-scraping behaviour; ``json``/``ndjson`` let the CLI emit
+# structured events so reasoning and tool chatter can be excluded cleanly.
+EXEC_OUTPUT_FORMATS = frozenset({"text", "json", "ndjson"})
+EXEC_THINKING_MODES = frozenset({"strip", "error"})
+ENV_NAME = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+_ANSWER_PATH_PART = re.compile(r"^[A-Za-z0-9_]+$")
+_MAX_STRIP_PATTERNS = 16
+_MAX_STRIP_PATTERN_LENGTH = 500
+
+_EXEC_FIELDS = frozenset(
+    {
+        "output",
+        "answer_path",
+        "thinking",
+        "strip_patterns",
+        "answer_delimiter",
+        "env_allowlist",
+    }
+)
 _PROVIDER_FIELDS = frozenset(
     {
         "name",
@@ -54,6 +74,7 @@ _PROVIDER_FIELDS = frozenset(
         "key_env",
         "api_key",
     }
+    | _EXEC_FIELDS
 )
 _MODEL_FIELDS = frozenset(
     {"name", "capabilities", "context_window", "rank", "enabled", "cost_tier"}
@@ -172,6 +193,69 @@ class Model:
         return capability in self.capabilities
 
 
+def _validate_exec_output_fields(provider: Provider) -> None:
+    """Validate the exec-only output and env-isolation fields."""
+    where = f"provider {provider.name!r}"
+    defaults = {
+        "output": "text",
+        "answer_path": None,
+        "thinking": "strip",
+        "strip_patterns": (),
+        "answer_delimiter": None,
+        "env_allowlist": (),
+    }
+    if provider.kind != KIND_EXEC:
+        for field_name, default in defaults.items():
+            if getattr(provider, field_name) != default:
+                raise ValidationError(f"{where}: {field_name!r} is only valid for kind 'exec'")
+        return
+    if provider.output not in EXEC_OUTPUT_FORMATS:
+        raise ValidationError(
+            f"{where}: 'output' must be one of {sorted(EXEC_OUTPUT_FORMATS)}, "
+            f"got {provider.output!r}"
+        )
+    if provider.thinking not in EXEC_THINKING_MODES:
+        raise ValidationError(
+            f"{where}: 'thinking' must be one of {sorted(EXEC_THINKING_MODES)}, "
+            f"got {provider.thinking!r}"
+        )
+    if provider.answer_path is not None:
+        if not _is_str(provider.answer_path) or not all(
+            _ANSWER_PATH_PART.match(part) for part in provider.answer_path.split(".")
+        ):
+            raise ValidationError(
+                f"{where}: 'answer_path' must be a dot-separated path of names/indices, "
+                f"got {provider.answer_path!r}"
+            )
+        if provider.output == "text":
+            raise ValidationError(f"{where}: 'answer_path' requires output 'json' or 'ndjson'")
+    if provider.answer_delimiter is not None and not _is_str(provider.answer_delimiter):
+        raise ValidationError(f"{where}: 'answer_delimiter' must be a non-empty string or null")
+    if not isinstance(provider.strip_patterns, tuple):
+        raise ValidationError(f"{where}: 'strip_patterns' must be a list of regex strings")
+    if len(provider.strip_patterns) > _MAX_STRIP_PATTERNS:
+        raise ValidationError(
+            f"{where}: 'strip_patterns' allows at most {_MAX_STRIP_PATTERNS} entries"
+        )
+    for pattern in provider.strip_patterns:
+        if not isinstance(pattern, str) or not pattern or len(pattern) > _MAX_STRIP_PATTERN_LENGTH:
+            raise ValidationError(
+                f"{where}: 'strip_patterns' entries must be non-empty strings "
+                f"of at most {_MAX_STRIP_PATTERN_LENGTH} characters"
+            )
+        try:
+            re.compile(pattern)
+        except re.error as exc:
+            raise ValidationError(f"{where}: invalid strip pattern {pattern!r}: {exc}") from exc
+    if not isinstance(provider.env_allowlist, tuple):
+        raise ValidationError(f"{where}: 'env_allowlist' must be a list of env var names")
+    for name in provider.env_allowlist:
+        if not isinstance(name, str) or not ENV_NAME.match(name):
+            raise ValidationError(
+                f"{where}: 'env_allowlist' entries must be plain env var names, got {name!r}"
+            )
+
+
 @dataclass(frozen=True)
 class Provider:
     """A validated upstream: what it is, what it serves, what it costs.
@@ -195,6 +279,13 @@ class Provider:
     # exec kind only: argv that prints the CLI's model lineup, one per line.
     # ``switchboard sync-free`` runs it to keep the free models current.
     models_command: tuple[str, ...] | None = None
+    # exec kind only: how to read the CLI's answer (see exec_output.py).
+    output: str = "text"
+    answer_path: str | None = None
+    thinking: str = "strip"
+    strip_patterns: tuple[str, ...] = ()
+    answer_delimiter: str | None = None
+    env_allowlist: tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
         if not isinstance(self.name, str) or not self.name.strip():
@@ -246,6 +337,7 @@ class Provider:
                 raise ValidationError(
                     f"provider {self.name!r}: 'models_command' is only valid for kind 'exec'"
                 )
+        _validate_exec_output_fields(self)
         if not isinstance(self.models, tuple) or not self.models:
             raise ValidationError(f"provider {self.name!r}: models must be a non-empty list")
         if not all(isinstance(model, Model) for model in self.models):
@@ -422,6 +514,14 @@ def _parse_provider(raw: object, where: str) -> Provider:
     if api_key is not None and (not isinstance(api_key, str) or not api_key):
         raise ValidationError(f"{where}: 'api_key' must be a non-empty string or null")
 
+    def _string_list(key: str) -> tuple[str, ...]:
+        value = raw.get(key)
+        if value is None:
+            return ()
+        if not isinstance(value, list) or any(not isinstance(item, str) for item in value):
+            raise ValidationError(f"{where}: {key!r} must be a list of strings")
+        return tuple(value)
+
     return Provider(
         name=name,
         kind=kind,
@@ -432,6 +532,12 @@ def _parse_provider(raw: object, where: str) -> Provider:
         api_key=api_key,
         command=command,
         models_command=models_command,
+        output=raw.get("output", "text"),
+        answer_path=raw.get("answer_path"),
+        thinking=raw.get("thinking", "strip"),
+        strip_patterns=_string_list("strip_patterns"),
+        answer_delimiter=raw.get("answer_delimiter"),
+        env_allowlist=_string_list("env_allowlist"),
     )
 
 
