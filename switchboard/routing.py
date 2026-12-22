@@ -9,6 +9,12 @@ Two pure steps, no I/O, no clock, no randomness (that is M1.3):
    it just usually loses on price — and ranks them by
    ``(cost tier, provider name, model name)``.
 
+:func:`sort_by_mode` is the third, optional step: the server re-ranks the pool
+by the configured ``routing_mode`` before choosing. ``cost`` keeps the
+historical ranking; ``balanced`` preserves the cost tier and, within a tier,
+prefers the model with the fastest observed latency. Both stay pure — latency
+is an injected mapping, never a clock or RNG read here.
+
 Fail closed, always. An unknown class, a missing class, a requirement that names
 more than one class, or an unknown requirement key raises :class:`RoutingError`
 naming the problem; nothing is guessed and nothing silently matches. A pool with
@@ -18,12 +24,17 @@ must treat that as "unroutable", never as "pick anything".
 
 from __future__ import annotations
 
+import math
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 
 from switchboard.providers import CAPABILITY_CLASSES, COST_TIERS, Model, Provider
 
 DEFAULT_CLASS = "default"
+
+# Routing modes understood by sort_by_mode. Anything else is a config bug and
+# fails closed rather than silently degrading to a single behaviour.
+MODES = ("cost", "balanced")
 
 # The only requirement key routing understands. Anything else is a config bug,
 # not a hint to be ignored.
@@ -120,6 +131,63 @@ def rank_candidates(providers: Iterable[Provider], required: frozenset[str]) -> 
         candidates,
         key=lambda candidate: (
             _TIER_ORDER[candidate.cost_tier],
+            -candidate.model.rank,
+            candidate.provider,
+            candidate.model.name,
+        ),
+    )
+
+
+def _observed_latency(
+    latency: Mapping[tuple[str, str], float] | None,
+    candidate: Candidate,
+) -> float:
+    """The candidate's observed p50 latency, or ``+inf`` when unmeasured.
+
+    ``+inf`` sorts last within a tier: a model with no recorded latency never
+    hides a faster measured one, and once its own latency arrives it competes
+    on the same terms. Non-finite or missing keys are treated the same way.
+    """
+    if latency is None:
+        return math.inf
+    value = latency.get((candidate.provider, candidate.name))
+    if value is None or not math.isfinite(value):
+        return math.inf
+    return value
+
+
+def sort_by_mode(
+    candidates: Iterable[Candidate],
+    *,
+    mode: str = "balanced",
+    latency: Mapping[tuple[str, str], float] | None = None,
+) -> list[Candidate]:
+    """Re-rank candidates by the configured routing mode.
+
+    ``cost`` ignores latency and returns the historical M1.2 ranking.
+    ``balanced`` preserves the cost tier — a slow cheap model still beats a
+    fast expensive one — but, within a tier, prefers the model with the
+    fastest observed latency: the sort key is
+    ``(tier, latency, -rank, provider, model)``. An unknown ``mode`` raises
+    :class:`RoutingError`; it is never silently treated as another mode.
+    """
+    if mode not in MODES:
+        raise RoutingError(f"unknown routing mode {mode!r}; allowed: {sorted(MODES)}")
+    if mode == "cost":
+        return sorted(
+            candidates,
+            key=lambda candidate: (
+                _TIER_ORDER[candidate.cost_tier],
+                -candidate.model.rank,
+                candidate.provider,
+                candidate.model.name,
+            ),
+        )
+    return sorted(
+        candidates,
+        key=lambda candidate: (
+            _TIER_ORDER[candidate.cost_tier],
+            _observed_latency(latency, candidate),
             -candidate.model.rank,
             candidate.provider,
             candidate.model.name,

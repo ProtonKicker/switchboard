@@ -14,6 +14,7 @@ from switchboard.auth import AuthKeyError, validate_auth
 from switchboard.cost import CostError
 from switchboard.prices import DEFAULT_SHEET, load_sheet
 from switchboard.providers import ValidationError, parse_providers, substitute_env
+from switchboard.routing import MODES
 from switchboard.server import ProxyConfig
 
 _TOP_LEVEL_FIELDS = {
@@ -25,6 +26,7 @@ _TOP_LEVEL_FIELDS = {
     "decision_model",
     "decider_model",
     "free_epsilon",
+    "routing_mode",
     "rotation",
     "expose_models",
     "allow_model_pinning",
@@ -158,6 +160,9 @@ def load_config(
         raise ValidationError("free_epsilon must be a number")
     if not 0.0 <= float(free_epsilon) <= 1.0:
         raise ValidationError("free_epsilon must be in [0, 1]")
+    routing_mode = raw.get("routing_mode", "balanced")
+    if routing_mode not in set(MODES):
+        raise ValidationError(f"routing_mode must be one of {sorted(MODES)}")
     rotation_raw = raw.get("rotation")
     rotation_enabled = True
     rotation_weighted = True
@@ -220,6 +225,7 @@ def load_config(
         decision_model=decision_model,
         decider_model=decider_model.strip(),
         free_epsilon=free_epsilon,
+        routing_mode=routing_mode,
         rotation_enabled=rotation_enabled,
         rotation_weighted=rotation_weighted,
         rotation_backoff_s=rotation_backoff_s,

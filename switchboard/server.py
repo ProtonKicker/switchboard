@@ -74,12 +74,23 @@ from switchboard.price_overrides import (
 )
 from switchboard.prices import Price
 from switchboard.providers import Provider, ValidationError, pool_context_window
-from switchboard.routing import Candidate, RoutingError, required_class, select_models
+from switchboard.routing import (
+    Candidate,
+    RoutingError,
+    required_class,
+    select_models,
+    sort_by_mode,
+)
 
 Transport = Callable[[str, dict[str, str], dict[str, Any], float], tuple[int, Any]]
 Clock = Callable[[], float]
 Rng = Any  # object with random() -> float, like random.Random
 LATENCY_WINDOW_SIZE = 100
+
+# Minimum samples before a model's latency participates in the balanced
+# tiebreak. A single attempt is mostly jitter and queue position; once a
+# model has measured a full handful of requests its p50 is worth trusting.
+LATENCY_MIN_SAMPLES = 5
 
 
 class _SSEStream:
@@ -234,6 +245,12 @@ class ProxyConfig:
     # PLAN 9.1: ε-greedy exploration rate for free-tier models.
     # Default 0.1 means ~10% of free-tier requests explore among capable models.
     free_epsilon: float = 0.1
+    # Cost/speed routing: "balanced" keeps the cost-tier order and, within a
+    # tier, prefers the observed-fastest model (latency_windows feed the
+    # tiebreak); "cost" ignores latency and uses the historical M1.2 ranking
+    # only. With no observed latency the two modes behave identically, so
+    # "balanced" is a safe default.
+    routing_mode: str = "balanced"
     # PLAN 10.1: provider rotation. When enabled, the free tier cycles
     # through equal-tier candidates (weighted by rank) instead of always
     # picking the top one, and a 429 from an upstream parks that provider in
@@ -521,6 +538,26 @@ def _candidates_for_class(providers: Sequence[Provider], class_name: str) -> lis
     return select_models(providers, {"class": class_name})
 
 
+def _latency_p50_map(config: ProxyConfig) -> dict[tuple[str, str], float]:
+    """Observed p50 latency per (provider, model) for the balanced tiebreak.
+
+    Built from the in-memory ``latency_windows`` that every upstream attempt
+    feeds (:meth:`_Handler._record_latency`). A model is included only once it
+    has :data:`LATENCY_MIN_SAMPLES` samples — a cold model or one with a
+    single lucky/unlucky attempt does not move the ranking. Everything else is
+    simply absent; ``sort_by_mode`` treats it as "sort last within its tier".
+    """
+    if not config.latency_windows:
+        return {}
+    observed: dict[tuple[str, str], float] = {}
+    for provider in config.providers:
+        for model in provider.models:
+            samples = config.latency_windows.get(f"{provider.name}/{model.name}")
+            if samples and len(samples) >= LATENCY_MIN_SAMPLES:
+                observed[(provider.name, model.name)] = latency_percentiles(samples)["p50"]
+    return observed
+
+
 def _model_breaker_key(candidate: Candidate) -> str:
     return f"{candidate.provider}/{candidate.model.name}"
 
@@ -618,6 +655,15 @@ def _select_candidate(
     now = config.now()
     ranked = _filter_by_context(
         _candidates_for_class(config.providers, class_name), _estimate_tokens(payload)
+    )
+    # Balanced (default): re-rank within each cost tier by observed latency so
+    # a cheap-but-slow model no longer crowds out a fast sibling. Cost mode
+    # leaves the historical M1.2 order untouched. With no telemetry yet there
+    # is nothing to re-rank, and balanced degrades to exactly the cost order.
+    ranked = sort_by_mode(
+        ranked,
+        mode=config.routing_mode,
+        latency=_latency_p50_map(config),
     )
     available: list[Candidate] = []
     for candidate in ranked:

@@ -98,6 +98,7 @@ do not have its key.
 | `decision_model` | mapping | no | Optional model-assisted request classifier. See [`decision_model`](#decision_model). |
 | `decider_model` | string | no | Model slug used by the decider health probe; defaults to `perplexity/pplx-decider-v1.3:free`. |
 | `free_epsilon` | number | no | Cost tolerance for treating near-zero-cost models as free. |
+| `routing_mode` | string | no | Cost-vs-speed policy: `balanced` or `cost`. Defaults to `balanced`. See [`routing_mode`](#routing_mode). |
 | `rotation` | mapping | no | Provider rotation: spread free-tier traffic across the pool and back off throttled upstreams. See [`rotation`](#rotation). |
 | `expose_models` | boolean | no | When `false`, `GET /v1/models` returns only the routing pseudo-model `auto` instead of the pool. Defaults to `true`. |
 | `allow_model_pinning` | boolean | no | When `true`, a client's `model` field can name an exact model instead of `auto`. Defaults to `false` (auto-only routing). |
@@ -462,6 +463,29 @@ not treated as a hard failure here: the provider is parked for
 candidate is throttled the pool's normal order is used rather than
 failing. An explicit model request always still tries the named provider.
 
+## `routing_mode`
+
+The cost-vs-speed policy applied *within* a capability class. Two modes, both
+fail closed:
+
+| Value | Meaning |
+| --- | --- |
+| `balanced` (default) | Keeps the cost-tier order — a slow cheap model still beats a fast expensive one — but within a tier prefers the model with the fastest observed latency. |
+| `cost` | Ignores latency entirely and uses the historical M1.2 ranking (cost tier, then capability rank). |
+
+The latency signal is the per-model rolling window every upstream attempt
+feeds (the same samples the `/health` lanes summarize). A model with no
+recorded latency yet sorts last within its tier, so it never hides a
+measured one; once its own latency arrives it competes on the same terms.
+A model needs a handful of measured attempts before its latency counts —
+a single lucky or unlucky request is jitter, not a signal, and cannot
+flip the ranking. Because an empty telemetry window makes `balanced`
+behave exactly like `cost`, the default is safe from the first request.
+
+```yaml
+routing_mode: balanced
+```
+
 ## Environment substitution
 
 Any string value may contain one or more `${NAME}` references. Substitution is
@@ -534,6 +558,7 @@ spend_caps
 spend_caps.ceiling_usd
 spend_caps.window_s
 free_epsilon
+routing_mode
 rotation
 expose_models
 allow_model_pinning
