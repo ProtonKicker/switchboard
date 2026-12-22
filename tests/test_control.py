@@ -135,6 +135,8 @@ def test_control_html_contract_and_no_secrets(
             'id="set-ceiling"',
         ):
             assert needle in html
+        assert "editCapabilities" in html
+        assert "key environment variable name" in html
         status, data = _json("GET", f"{url}/control/data", use_query=True)
         assert status == 200
         assert SECRET not in json.dumps(data)
@@ -195,10 +197,18 @@ def test_provider_and_model_crud_with_preview(tmp_path: Path) -> None:
 
         status, _ = _json("PATCH", f"{url}/api/control/providers/p2", {"cost_tier": "mid"})
         assert status == 200
+        status, _ = _json("PATCH", f"{url}/api/control/providers/p2", {"key_env": "P2_API_KEY"})
+        assert status == 200
         status, _ = _json(
             "PATCH",
             f"{url}/api/providers/p1/models/m1",
-            {"enabled": False, "cost_tier": "premium", "rank": 9, "context_window": 32000},
+            {
+                "enabled": False,
+                "cost_tier": "premium",
+                "rank": 9,
+                "context_window": 32000,
+                "capabilities": ["text", "long"],
+            },
         )
         assert status == 200
         status, doc = _json("GET", f"{url}/control/data")
@@ -206,6 +216,9 @@ def test_provider_and_model_crud_with_preview(tmp_path: Path) -> None:
         assert p1["models"][0]["enabled"] is False
         assert p1["models"][0]["cost_tier"] == "premium"
         assert p1["models"][0]["context_window"] == 32000
+        assert p1["models"][0]["capabilities"] == ["text", "long"]
+        p2 = next(p for p in doc["providers"] if p["name"] == "p2")
+        assert p2["key_status"]["name"] == "P2_API_KEY"
 
         # Destructive actions require a single-use preview code.
         assert _req("DELETE", f"{url}/api/control/providers/p2")[0] == 400

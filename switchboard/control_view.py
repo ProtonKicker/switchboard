@@ -285,7 +285,7 @@ _TEMPLATE = """<!DOCTYPE html>
             "<td class='px-3 py-2 font-mono text-neutral-500'>" + esc(keyLabel(p.key_status)) + "</td>" +
             "<td class='px-3 py-2 font-mono text-neutral-500'>" + esc(p.output) + " · " + esc(p.thinking) + "</td>" +
             "<td class='px-3 py-2 text-right whitespace-nowrap'>" +
-              "<button type='button' onclick=\"editProvider('" + esc(p.name) + "')\" class='px-2 py-1 border border-[#EBEBEB] rounded text-[11px] hover:bg-neutral-50'>Tier</button> " +
+              "<button type='button' onclick=\"editProvider('" + esc(p.name) + "')\" class='px-2 py-1 border border-[#EBEBEB] rounded text-[11px] hover:bg-neutral-50'>Edit</button> " +
               "<button type='button' onclick=\"deleteProvider('" + esc(p.name) + "')\" class='px-2 py-1 border border-[#F5D3D3] text-[#B91C1C] rounded text-[11px] hover:bg-[#FDF3F3]'>Delete</button>" +
             "</td></tr>";
         }).join("") || "<tr><td colspan='7' class='py-6 px-3 text-neutral-400 font-mono'>no providers configured</td></tr>";
@@ -316,7 +316,9 @@ _TEMPLATE = """<!DOCTYPE html>
             "<td class='px-3 py-2'><input type='number' min='0' value='" + (m.rank || 0) + "' " +
               "onchange=\"patchModel('" + esc(p) + "','" + esc(m.name) + "',{rank:Number(this.value)})\" class='w-16 h-7 px-1 border border-[#EBEBEB] rounded font-mono text-[11px]'></td>" +
             "<td class='px-3 py-2 font-mono text-[11px] text-neutral-500'>" + esc((m.capabilities || []).join(", ")) + "</td>" +
-            "<td class='px-3 py-2 text-right'><button type='button' onclick=\"deleteModel('" + esc(p) + "','" + esc(m.name) + "')\" class='px-2 py-1 border border-[#F5D3D3] text-[#B91C1C] rounded text-[11px]'>Delete</button></td>" +
+            "<td class='px-3 py-2 text-right whitespace-nowrap'>" +
+              "<button type='button' onclick=\"editCapabilities('" + esc(p) + "','" + esc(m.name) + "')\" class='px-2 py-1 border border-[#EBEBEB] rounded text-[11px]'>Capabilities</button> " +
+              "<button type='button' onclick=\"deleteModel('" + esc(p) + "','" + esc(m.name) + "')\" class='px-2 py-1 border border-[#F5D3D3] text-[#B91C1C] rounded text-[11px]'>Delete</button></td>" +
             "</tr>";
         }).join("") || "<tr><td colspan='8' class='py-6 px-3 text-neutral-400 font-mono'>no models configured</td></tr>";
       }
@@ -357,13 +359,33 @@ _TEMPLATE = """<!DOCTYPE html>
       window.patchModel = patchModel;
 
       function editProvider(name) {
-        var tier = window.prompt("New cost tier for " + name + " (free/cheap/mid/premium):");
-        if (!tier) { return; }
-        api("PATCH", "/api/control/providers/" + encodeURIComponent(name), { cost_tier: tier })
+        var provider = (state.providers || []).find(function (item) { return item.name === name; });
+        if (!provider) { return; }
+        var tier = window.prompt("Cost tier: free, cheap, mid, or premium", provider.cost_tier);
+        if (tier === null) { return; }
+        var fields = { cost_tier: tier.trim() };
+        if (provider.kind !== "exec") {
+          var currentName = provider.key_status && provider.key_status.name || "";
+          var keyEnv = window.prompt("Provider key environment variable name (blank clears it)", currentName);
+          if (keyEnv === null) { return; }
+          fields.key_env = keyEnv.trim() || null;
+        }
+        api("PATCH", "/api/control/providers/" + encodeURIComponent(name), fields)
           .then(function () { showToast("Updated " + name); loadData(); })
           .catch(function () {});
       }
       window.editProvider = editProvider;
+
+      function editCapabilities(provider, model) {
+        var row = (state.providers || []).find(function (item) { return item.name === provider; });
+        var entry = row && (row.models || []).find(function (item) { return item.name === model; });
+        if (!entry) { return; }
+        var value = window.prompt("Capabilities, separated by commas", (entry.capabilities || []).join(","));
+        if (value === null) { return; }
+        var capabilities = value.split(",").map(function (item) { return item.trim(); }).filter(Boolean);
+        patchModel(provider, model, { capabilities: capabilities });
+      }
+      window.editCapabilities = editCapabilities;
 
       function deleteProvider(name) {
         confirmAction("remove_provider", name, {}, function (preview_id) {
