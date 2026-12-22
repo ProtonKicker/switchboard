@@ -290,11 +290,18 @@ def call_upstream(
     env: Mapping[str, str],
     exec_semaphore: threading.BoundedSemaphore | None = None,
     exec_queue_timeout_s: float = 30.0,
+    key_override: str | None = None,
 ) -> tuple[int, Any]:
-    """Send one request to ``provider``: HTTP for local/remote, subprocess for exec."""
+    """Send one request to ``provider``: HTTP for local/remote, subprocess for exec.
+
+    ``key_override`` pins the Authorization bearer for this attempt — used by
+    multi-key rotation, where the server picks a specific key per attempt
+    instead of the primary. ``None`` keeps the historical single-key path
+    (``provider.resolve_key``).
+    """
     if provider.kind == KIND_EXEC:
         return exec_transport(provider, body, timeout, exec_semaphore, exec_queue_timeout_s, env)
-    key = provider.resolve_key(dict(env))
+    key = provider.resolve_key(dict(env)) if key_override is None else key_override
     headers = {"Content-Type": "application/json"}
     if key:
         headers["Authorization"] = f"Bearer {key}"

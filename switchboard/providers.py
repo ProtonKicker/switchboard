@@ -72,6 +72,7 @@ _PROVIDER_FIELDS = frozenset(
         "models",
         "cost_tier",
         "key_env",
+        "key_envs",
         "api_key",
     }
     | _EXEC_FIELDS
@@ -286,6 +287,12 @@ class Provider:
     strip_patterns: tuple[str, ...] = ()
     answer_delimiter: str | None = None
     env_allowlist: tuple[str, ...] = ()
+    # Additional env var names holding fallback keys for the same upstream.
+    # On a key-shaped failure (401 auth, 402 credits, 429 rate limit) the
+    # router parks the failed key, advances the cursor, and retries the next
+    # key of the SAME provider before it fails over to another provider.
+    # `key_env` remains the primary; entries here are the rotation pool.
+    key_envs: tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
         if not isinstance(self.name, str) or not self.name.strip():
@@ -322,7 +329,7 @@ class Provider:
                     f"provider {self.name!r}: 'models_command' must be argv strings "
                     "starting with the binary"
                 )
-            if self.key_env is not None or self.api_key is not None:
+            if self.key_env is not None or self.api_key is not None or self.key_envs:
                 raise ValidationError(f"provider {self.name!r}: exec providers do not use API keys")
         else:
             if not isinstance(self.base_url, str) or not self.base_url.strip():
@@ -357,6 +364,18 @@ class Provider:
             raise ValidationError(
                 f"provider {self.name!r}: api_key must be a non-empty string or null"
             )
+        if not isinstance(self.key_envs, tuple) or any(
+            not isinstance(name, str) or ENV_NAME.fullmatch(name) is None for name in self.key_envs
+        ):
+            raise ValidationError(
+                f"provider {self.name!r}: key_envs must be a list of env var names"
+            )
+        if len(self.key_envs) != len(set(self.key_envs)):
+            raise ValidationError(f"provider {self.name!r}: key_envs must not repeat a name")
+        if self.key_env is not None and self.key_env in self.key_envs:
+            raise ValidationError(
+                f"provider {self.name!r}: key_env must not repeat an entry of key_envs"
+            )
 
     def model(self, name: str) -> Model | None:
         """The model with this exact name, or None."""
@@ -369,21 +388,39 @@ class Provider:
         """The cost tier routing uses for ``model``: its own, else the provider's."""
         return model.cost_tier or self.cost_tier
 
-    def resolve_key(self, env: Mapping[str, str] | None = None) -> str | None:
-        """The API key for this provider, or None when unset/unconfigured.
+    def resolve_keys(self, env: Mapping[str, str] | None = None) -> list[str]:
+        """All configured API keys for this provider, primary first.
 
         An inline ``api_key`` (already resolved from ``${VAR}`` at load time)
-        takes precedence. Otherwise ``key_env`` names an environment variable
-        read at call time. Fail closed: no key material resolves to None — the
-        caller must treat that as "unusable", never as "no auth needed". The
-        resolved value is returned to the caller and stored nowhere.
+        is the whole list — it is an alternate to ``key_env``/``key_envs``, not
+        an additional one. Otherwise ``key_env`` names the primary environment
+        variable and ``key_envs`` the rotation pool, each read at call time.
+        Empty when nothing is configured: the caller must treat that as
+        "unusable", never as "no auth needed". Key material is returned to the
+        caller and stored nowhere.
         """
         if self.api_key:
-            return self.api_key
-        if not self.key_env:
-            return None
+            return [self.api_key]
         source = os.environ if env is None else env
-        return source.get(self.key_env) or None
+        keys: list[str] = []
+        if self.key_env:
+            primary = source.get(self.key_env)
+            if primary:
+                keys.append(primary)
+        for name in self.key_envs:
+            value = source.get(name)
+            if value:
+                keys.append(value)
+        return keys
+
+    def resolve_key(self, env: Mapping[str, str] | None = None) -> str | None:
+        """The primary API key for this provider, or None when unset.
+
+        Equivalent to ``resolve_keys(env)[0]``; kept for callers that need a
+        single key (single-key providers behave exactly as before).
+        """
+        keys = self.resolve_keys(env)
+        return keys[0] if keys else None
 
 
 def _parse_model(raw: object, where: str) -> Model:
@@ -509,6 +546,15 @@ def _parse_provider(raw: object, where: str) -> Provider:
     key_env = raw.get("key_env")
     if key_env is not None and (not isinstance(key_env, str) or not key_env.strip()):
         raise ValidationError(f"{where}: 'key_env' must be a non-empty env var name or null")
+    key_envs_raw = raw.get("key_envs")
+    if key_envs_raw is None:
+        key_envs = ()
+    elif not isinstance(key_envs_raw, list) or any(
+        not isinstance(name, str) or not name.strip() for name in key_envs_raw
+    ):
+        raise ValidationError(f"{where}: 'key_envs' must be a list of env var names")
+    else:
+        key_envs = tuple(key_envs_raw)
 
     api_key = raw.get("api_key")
     if api_key is not None and (not isinstance(api_key, str) or not api_key):
@@ -529,6 +575,7 @@ def _parse_provider(raw: object, where: str) -> Provider:
         models=models,
         cost_tier=cost_tier,
         key_env=key_env,
+        key_envs=key_envs,
         api_key=api_key,
         command=command,
         models_command=models_command,

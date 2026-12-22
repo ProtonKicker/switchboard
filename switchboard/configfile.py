@@ -245,6 +245,7 @@ _ALLOWED_PROVIDER_FIELDS = frozenset(
         "command",
         "models_command",
         "key_env",
+        "key_envs",
         "output",
         "answer_path",
         "thinking",

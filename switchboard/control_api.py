@@ -37,9 +37,14 @@ class ControlError(ValueError):
 
 
 def raw_key_status(raw: Mapping[str, Any], env: Mapping[str, str]) -> dict[str, Any]:
-    """Describe where a provider's key comes from — never the value itself."""
+    """Describe where a provider's key comes from — never the value itself.
+
+    ``keys_configured`` counts how many distinct accounts are available
+    (primary + configured ``key_envs`` fallbacks); >1 signals multi-key
+    rotation is armed.
+    """
     if raw.get("kind") == "exec":
-        return {"source": "not_used", "name": None, "configured": False}
+        return {"source": "not_used", "name": None, "configured": False, "keys_configured": 0}
     api_key = raw.get("api_key")
     if isinstance(api_key, str) and api_key.startswith("${") and api_key.endswith("}"):
         name = api_key[2:-1]
@@ -47,6 +52,7 @@ def raw_key_status(raw: Mapping[str, Any], env: Mapping[str, str]) -> dict[str, 
             "source": "api_key_env_ref",
             "name": name,
             "configured": bool(env.get(name)),
+            "keys_configured": 1 if env.get(name) else 0,
         }
     if isinstance(api_key, str) and api_key:
         return {
@@ -54,15 +60,25 @@ def raw_key_status(raw: Mapping[str, Any], env: Mapping[str, str]) -> dict[str, 
             "name": None,
             "configured": True,
             "warning": "inline key in config",
+            "keys_configured": 1,
         }
     key_env = raw.get("key_env")
+    configured = 0
+    if isinstance(key_env, str) and key_env and env.get(key_env):
+        configured += 1
+    fallbacks = raw.get("key_envs") or []
+    if isinstance(fallbacks, list):
+        configured += sum(
+            1 for name in fallbacks if isinstance(name, str) and name and bool(env.get(name))
+        )
     if isinstance(key_env, str) and key_env:
         return {
             "source": "key_env",
             "name": key_env,
             "configured": bool(env.get(key_env)),
+            "keys_configured": configured,
         }
-    return {"source": "none", "name": None, "configured": False}
+    return {"source": "none", "name": None, "configured": False, "keys_configured": configured}
 
 
 def _raw_provider_view(raw: Mapping[str, Any], env: Mapping[str, str]) -> dict[str, Any]:

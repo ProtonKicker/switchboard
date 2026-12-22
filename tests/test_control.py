@@ -141,7 +141,12 @@ def test_control_html_contract_and_no_secrets(
         assert status == 200
         assert SECRET not in json.dumps(data)
         p1 = next(p for p in data["providers"] if p["name"] == "p1")
-        assert p1["key_status"] == {"source": "key_env", "name": "P1_KEY", "configured": True}
+        assert p1["key_status"] == {
+            "source": "key_env",
+            "name": "P1_KEY",
+            "configured": True,
+            "keys_configured": 1,
+        }
         assert p1["endpoint"] == "p1.example"
         cli = next(p for p in data["providers"] if p["name"] == "cli")
         assert cli["key_status"]["source"] == "not_used"
