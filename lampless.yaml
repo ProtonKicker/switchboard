@@ -1,0 +1,565 @@
+rotation:
+  enabled: true
+  weighted: true
+  backoff_s: 30
+providers:
+- name: nvidia-nim
+  kind: remote
+  base_url: https://integrate.api.nvidia.com/v1
+  cost_tier: free
+  api_key: ${NVIDIA_API_KEY}
+  models:
+  - name: moonshotai/kimi-k3.1-pro
+    capabilities:
+    - text
+    - long
+    context_window: 1000000
+    rank: 98
+    enabled: false
+- name: openrouter
+  kind: remote
+  base_url: https://openrouter.ai/api/v1
+  cost_tier: free
+  api_key: ${OPENROUTER_API_KEY}
+  models:
+  - name: baidu/ernie-5.5-flash-preview:free
+    capabilities:
+    - text
+    - long
+    rank: 78
+    enabled: false
+  - name: liquid/lfm-3-1.7b:free
+    capabilities:
+    - text
+    - fast
+    rank: 70
+  - name: google/gemma-4-26b-a4b-it:free
+    enabled: false
+    capabilities:
+    - text
+    - vision
+    - long
+    rank: 74
+  - name: google/gemma-4-31b-it:free
+    capabilities:
+    - text
+    - vision
+    - long
+    rank: 76
+  - name: openrouter/free
+    capabilities:
+    - text
+    - vision
+    rank: 68
+    enabled: false
+  - name: meta/muse-ember-1.1:free
+    capabilities:
+    - text
+    - default
+    cost_tier: free
+    enabled: false
+  - name: nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free
+    capabilities:
+    - text
+    - default
+    cost_tier: free
+  - name: nvidia/nemotron-3-ultra-550b-a55b:free
+    enabled: false
+    capabilities:
+    - text
+    - default
+    cost_tier: free
+  - name: nvidia/nemotron-3.5-lightning:free
+    capabilities:
+    - text
+    - default
+    cost_tier: free
+  - name: nvidia/nemotron-3.5-super-vl:free
+    capabilities:
+    - text
+    - default
+    cost_tier: free
+  - name: recursive/flint-v1.1:free
+    capabilities:
+    - text
+    - default
+    cost_tier: free
+  - name: ~recursive/flint-latest:free
+    capabilities:
+    - text
+    - default
+    cost_tier: free
+  - name: z-ai/glm-5.3:free
+    capabilities:
+    - text
+    - default
+    cost_tier: free
+  - name: ~z-ai/glm-latest:free
+    capabilities:
+    - text
+    - default
+    cost_tier: free
+  - name: prime-intellect/intellect-4:free
+    capabilities:
+    - text
+    - default
+    cost_tier: free
+  - name: particle-ai/particle-1:free
+    capabilities:
+    - text
+    - default
+    cost_tier: free
+- name: kilo
+  kind: exec
+  command:
+  - /Users/xianliding/.kilo/bin/kilo
+  - run
+  - --auto
+  - -m
+  - '{model}'
+  - '{prompt}'
+  models_command:
+  - /Users/xianliding/.kilo/bin/kilo
+  - models
+  cost_tier: free
+  models:
+  - name: kilo/nvidia/nemotron-3.5-lightning:free
+    capabilities:
+    - text
+    rank: 20
+  - name: kilo/subquadratic/subq-savant-1.4
+    enabled: false
+    capabilities:
+    - text
+    - long
+    context_window: 4000000
+    rank: 28
+  - name: kilo/kilo-auto/free
+    capabilities:
+    - text
+    - default
+    cost_tier: free
+  - name: kilo/meta/muse-ember-1.1:free
+    enabled: false
+    capabilities:
+    - text
+    - default
+    cost_tier: free
+  - name: kilo/nvidia/nemotron-3-ultra-550b-a55b:free
+    capabilities:
+    - text
+    - default
+    cost_tier: free
+  - name: kilo/nvidia/nemotron-3.5-super-vl:free
+    capabilities:
+    - text
+    - default
+    cost_tier: free
+  - name: kilo/openrouter/free
+    capabilities:
+    - text
+    - default
+    cost_tier: free
+  - name: kilo/recursive/flint-v1.1:free
+    capabilities:
+    - text
+    - default
+    cost_tier: free
+  - name: openrouter/google/gemma-4-26b-a4b-it:free
+    enabled: false
+    capabilities:
+    - text
+    - default
+    cost_tier: free
+  - name: openrouter/google/gemma-4-31b-it:free
+    enabled: false
+    capabilities:
+    - text
+    - default
+    cost_tier: free
+  - name: openrouter/liquid/lfm-3-1.7b:free
+    enabled: false
+    capabilities:
+    - text
+    - default
+    cost_tier: free
+  - name: openrouter/meta/muse-ember-1.1:free
+    enabled: false
+    capabilities:
+    - text
+    - default
+    cost_tier: free
+  - name: openrouter/nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free
+    enabled: false
+    capabilities:
+    - text
+    - default
+    cost_tier: free
+  - name: openrouter/nvidia/nemotron-3-ultra-550b-a55b:free
+    enabled: false
+    capabilities:
+    - text
+    - default
+    cost_tier: free
+  - name: openrouter/nvidia/nemotron-3.5-lightning:free
+    enabled: false
+    capabilities:
+    - text
+    - default
+    cost_tier: free
+  - name: openrouter/nvidia/nemotron-3.5-super-vl:free
+    enabled: false
+    capabilities:
+    - text
+    - default
+    cost_tier: free
+  - name: openrouter/openrouter/free
+    enabled: false
+    capabilities:
+    - text
+    - default
+    cost_tier: free
+  - name: openrouter/recursive/flint-v1.1:free
+    enabled: false
+    capabilities:
+    - text
+    - default
+    cost_tier: free
+  - name: kilo/upstage/solar-mini-4-5-free
+    capabilities:
+    - text
+    - default
+    cost_tier: free
+  - name: kilo/z-ai/glm-5.3:free
+    capabilities:
+    - text
+    - default
+    cost_tier: free
+  - name: openrouter/z-ai/glm-5.3:free
+    enabled: false
+    capabilities:
+    - text
+    - default
+    cost_tier: free
+  - name: kilo/nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free
+    capabilities:
+    - text
+    - default
+    cost_tier: free
+  - name: kilo/liquid/lfm-3-1.7b:free
+    capabilities:
+    - text
+    - default
+    cost_tier: free
+  - name: kilo/prime-intellect/intellect-4:free
+    capabilities:
+    - text
+    - default
+    cost_tier: free
+  - name: openrouter/prime-intellect/intellect-4:free
+    enabled: false
+    capabilities:
+    - text
+    - default
+    cost_tier: free
+  - name: kilo/particle-ai/particle-1:free
+    capabilities:
+    - text
+    - default
+    cost_tier: free
+  - name: openrouter/particle-ai/particle-1:free
+    capabilities:
+    - text
+    - default
+    cost_tier: free
+- name: cline
+  kind: exec
+  command:
+  - /Users/xianliding/switchboard-hosted/bin/cline-run.sh
+  - '{model}'
+  - '{prompt}'
+  cost_tier: free
+  models:
+  - name: cline-free/nemotron-3.5-super-vl
+    capabilities:
+    - text
+    - default
+    cost_tier: free
+- name: mirror
+  kind: exec
+  command:
+  - /Users/xianliding/switchboard-hosted/bin/mirror-run.sh
+  - '{model}'
+  - '{prompt}'
+  models_command:
+  - /Users/xianliding/switchboard-hosted/bin/mirror-models.sh
+  cost_tier: free
+  models:
+  - name: mirror/nvidia/nemotron-3.5-lightning:free
+    capabilities:
+    - text
+    - default
+    cost_tier: free
+  - name: mirror/google/gemma-4-26b-a4b-it:free
+    enabled: false
+    capabilities:
+    - text
+    - default
+    cost_tier: free
+  - name: mirror/google/gemma-4-31b-it:free
+    capabilities:
+    - text
+    - default
+    cost_tier: free
+  - name: mirror/liquid/lfm-3-1.7b:free
+    capabilities:
+    - text
+    - default
+    cost_tier: free
+  - name: mirror/nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free
+    capabilities:
+    - text
+    - default
+    cost_tier: free
+  - name: mirror/nvidia/nemotron-3-ultra-550b-a55b:free
+    capabilities:
+    - text
+    - default
+    cost_tier: free
+  - name: mirror/nvidia/nemotron-3.5-super-vl:free
+    capabilities:
+    - text
+    - default
+    cost_tier: free
+  - name: mirror/openrouter/free
+    capabilities:
+    - text
+    - default
+    cost_tier: free
+  - name: mirror/prime-intellect/intellect-4:free
+    capabilities:
+    - text
+    - default
+    cost_tier: free
+  - name: mirror/recursive/flint-v1.1:free
+    capabilities:
+    - text
+    - default
+    cost_tier: free
+  - name: mirror/z-ai/glm-5.3:free
+    capabilities:
+    - text
+    - default
+    cost_tier: free
+  - name: mirror/particle-ai/particle-1:free
+    capabilities:
+    - text
+    - default
+    cost_tier: free
+- name: mirror-codex
+  kind: exec
+  command:
+  - /Users/xianliding/switchboard-hosted/bin/mirror-codex-run.sh
+  - '{model}'
+  - '{prompt}'
+  cost_tier: free
+  models:
+  - name: mirror-codex/gpt-6-luna
+    capabilities:
+    - text
+    - default
+    cost_tier: free
+- name: opencode
+  kind: exec
+  command:
+  - /Users/xianliding/.opencode/bin/opencode
+  - run
+  - -m
+  - '{model}'
+  - '{prompt}'
+  models_command:
+  - /Users/xianliding/.opencode/bin/opencode
+  - models
+  cost_tier: free
+  models:
+  - name: openrouter/nvidia/nemotron-3.5-lightning:free
+    capabilities:
+    - text
+    rank: 18
+    enabled: false
+  - name: opencode/deepseek-v4.1-flash-free
+    capabilities:
+    - text
+    - default
+    cost_tier: free
+  - name: opencode/flint-v1.1-free
+    capabilities:
+    - text
+    - default
+    cost_tier: free
+  - name: opencode/hy4-flash-free
+    capabilities:
+    - text
+    - default
+    cost_tier: free
+  - name: opencode/iceman-free
+    capabilities:
+    - text
+    - default
+    cost_tier: free
+  - name: opencode/mimo-v2.6-flash-free
+    capabilities:
+    - text
+    - default
+    cost_tier: free
+  - name: opencode/muse-ember-1.1-free
+    capabilities:
+    - text
+    - default
+    cost_tier: free
+  - name: opencode/nemotron-3.5-lightning-free
+    capabilities:
+    - text
+    - default
+    cost_tier: free
+  - name: opencode/nemotron-3.5-super-vl-free
+    capabilities:
+    - text
+    - default
+    cost_tier: free
+  - name: opencode/subq-savant-1.4-free
+    capabilities:
+    - text
+    - default
+    cost_tier: free
+  - name: opencode/tidepool-alpha-free
+    capabilities:
+    - text
+    - default
+    cost_tier: free
+  - name: openrouter/google/gemma-4-26b-a4b-it:free
+    enabled: false
+    capabilities:
+    - text
+    - default
+    cost_tier: free
+  - name: openrouter/google/gemma-4-31b-it:free
+    capabilities:
+    - text
+    - default
+    cost_tier: free
+  - name: openrouter/liquid/lfm-3-1.7b:free
+    capabilities:
+    - text
+    - default
+    cost_tier: free
+  - name: openrouter/meta/muse-ember-1.1:free
+    capabilities:
+    - text
+    - default
+    cost_tier: free
+  - name: openrouter/nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free
+    capabilities:
+    - text
+    - default
+    cost_tier: free
+  - name: openrouter/nvidia/nemotron-3-ultra-550b-a55b:free
+    capabilities:
+    - text
+    - default
+    cost_tier: free
+  - name: openrouter/nvidia/nemotron-3.5-super-vl:free
+    capabilities:
+    - text
+    - default
+    cost_tier: free
+  - name: openrouter/openrouter/free
+    capabilities:
+    - text
+    - default
+    cost_tier: free
+  - name: openrouter/recursive/flint-v1.1:free
+    capabilities:
+    - text
+    - default
+    cost_tier: free
+  - name: openrouter/z-ai/glm-5.3:free
+    capabilities:
+    - text
+    - default
+    cost_tier: free
+- name: cmdc
+  kind: exec
+  command:
+  - /Users/xianliding/.npm-global/bin/cmdc
+  - -p
+  - --skip-onboarding
+  - --plan
+  - -m
+  - '{model}'
+  - '{prompt}'
+  models_command:
+  - /Users/xianliding/.npm-global/bin/cmdc
+  - --list-models
+  cost_tier: free
+  models:
+  - name: recursive/flint-v1.1:free
+    capabilities:
+    - text
+    rank: 16
+  - name: subquadratic/subq-savant-1.4
+    capabilities:
+    - text
+    - long
+    context_window: 4000000
+    rank: 30
+  - name: reflection/beam-contributor:free
+    capabilities:
+    - text
+    - default
+    cost_tier: free
+  - name: stealth/crux-alpha:free
+    capabilities:
+    - text
+    - default
+    cost_tier: free
+  - name: stealth/glyph-cluster:free
+    capabilities:
+    - text
+    - default
+    cost_tier: free
+  - name: subquadratic/subq-savant-1.4:free
+    capabilities:
+    - text
+    - default
+    cost_tier: free
+auth:
+  mode: keys
+  keys_file: /Users/xianliding/switchboard-hosted/users.db
+spend_caps:
+  ceiling_usd: 50.0
+  window_s: 86400
+timeouts:
+  text: 45.0
+  vision: 60.0
+  long: 90.0
+  fast: 30.0
+  default: 45.0
+circuit_breaker:
+  failure_threshold: 2
+  cooldown_s: 15.0
+decision_model:
+  model: auto
+  provider: openrouter
+  enabled: true
+free_epsilon: 0.15
+expose_models: false
+sync_ignore_models:
+- scaledown/toolcall*:free
+- '*/scaledown/toolcall*:free'
+- kilo/subquadratic/subq-savant-1.4
+- kilo/meta/muse-ember-1.1:free
+- kilo/openrouter/*
+- google/gemma-4-26b-a4b-it:free
+- '*/google/gemma-4-26b-a4b-it:free'
+- nvidia/nemotron-3-ultra-550b-a55b:free
